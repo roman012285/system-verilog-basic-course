@@ -1,4 +1,5 @@
 // Simple logic gates module
+// The purpose of that line is to demonstrate how git reacts to new addition
 module gates (
     input  logic a,
     input  logic b,
