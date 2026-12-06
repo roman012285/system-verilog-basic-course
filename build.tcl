@@ -18,6 +18,15 @@
 #   build.tcl -dut <dut> -hw -sim -gui -no_tb    + open the elaborated design
 #                                                (RTL schematic) in Vivado
 #   -part <part>   FPGA part used for the RTL elaboration (default below)
+#   -lint    also run the Vivado RTL linter (synth_design -lint) on the design
+#            (source/ only, <dut> as top) right after xvlog. It catches what
+#            xvlog/xelab do not report, e.g. undriven nets and unused signals.
+#            Its warnings/errors are printed to the terminal (warnings in
+#            yellow, errors in red) and appended to xelab.log (or xvlog.log on
+#            a compile-only run); the full linter output is in lint.log.
+#            Adds ~10-15 s. Works with any of the modes above.
+#   build.tcl -dut <dut> -hw -lint               compile + lint
+#   build.tcl -dut <dut> -hw -sim -no_tb -lint   compile + lint + elaborate
 # ---------------------------------------------------------------------------
 
 # Wrap text in ANSI red so errors stand out in the terminal.
@@ -26,7 +35,7 @@ proc red {msg} {
 }
 
 proc usage {} {
-    puts "Usage: build.tcl -dut <dut_name> -hw \[-sim\] \[-gui\] \[-no_tb\] \[-part <part>\]"
+    puts "Usage: build.tcl -dut <dut_name> -hw \[-sim\] \[-gui\] \[-no_tb\] \[-lint\] \[-part <part>\]"
     exit 1
 }
 
@@ -41,6 +50,7 @@ set do_hw   0
 set do_sim  0
 set do_gui  0
 set no_tb   0
+set do_lint 0
 set part    "xc7a35tcpg236-1"
 
 for {set i 0} {$i < [llength $argv]} {incr i} {
@@ -52,6 +62,7 @@ for {set i 0} {$i < [llength $argv]} {incr i} {
         -sim   { set do_sim 1 }
         -gui   { set do_gui 1 }
         -no_tb { set no_tb  1 }
+        -lint  { set do_lint 1 }
         -h - -help { usage }
         default { puts stderr [red "Unknown option: $arg"]; usage }
     }
@@ -110,6 +121,72 @@ proc run_tool {tool args} {
     }
 }
 
+proc yellow {msg} {
+    return "\033\[1;33m$msg\033\[0m"
+}
+
+# -lint: run the Vivado RTL linter (full output -> lint.log), print its
+# WARNING/CRITICAL WARNING/ERROR lines and return them. Never fails the build:
+# a non-synthesizable design just shows up as lint errors.
+proc run_lint {} {
+    global vivado_bin tcl_platform design_files dut part
+    set fh [open lint.tcl w]
+    foreach f $design_files {
+        puts $fh "read_verilog -sv {[file normalize $f]}"
+    }
+    puts $fh "synth_design -lint -top $dut -part $part"
+    close $fh
+    file delete -force lint.log
+    if {$tcl_platform(platform) eq "windows"} {
+        set cmd [list cmd /c [file nativename [file join $vivado_bin vivado.bat]]]
+    } else {
+        set cmd [list [file join $vivado_bin vivado]]
+    }
+    puts "\n>>> lint: synth_design -lint -top $dut (full output in lint.log)"
+    flush stdout
+    set null [expr {$tcl_platform(platform) eq "windows" ? "NUL" : "/dev/null"}]
+    catch {exec {*}$cmd -mode batch -source lint.tcl -log lint.log -nojournal \
+               >$null 2>@1}
+    set msgs {}
+    if {[file exists lint.log]} {
+        set fh [open lint.log r]
+        foreach line [split [read $fh] \n] {
+            if {[regexp -nocase {^\s*(critical\s+warning|warning|error)\M} $line]} {
+                lappend msgs $line
+            }
+        }
+        close $fh
+    } else {
+        lappend msgs "ERROR: lint did not run (no lint.log produced)"
+    }
+    foreach line $msgs {
+        if {[regexp -nocase {^\s*error} $line]} {
+            puts [red $line]
+        } else {
+            puts [yellow $line]
+        }
+    }
+    puts [lint_tally $msgs]
+    return $msgs
+}
+
+proc lint_tally {msgs} {
+    set w [llength [lsearch -all -regexp -nocase $msgs {^\s*(critical\s+)?warning}]]
+    set e [llength [lsearch -all -regexp -nocase $msgs {^\s*error}]]
+    return "Lint: $w warning(s), $e error(s)"
+}
+
+# Append lint results to an existing tool log.
+proc append_lint {log msgs} {
+    set fh [open $log a]
+    puts $fh "\n---- RTL lint (synth_design -lint, full output in lint.log) ----"
+    if {[llength $msgs]} {
+        puts $fh [join $msgs \n]
+    }
+    puts $fh [lint_tally $msgs]
+    close $fh
+}
+
 # ---- 1. compile (-hw) ------------------------------------------------------
 # Compile every design file in source/ so submodules (e.g. full_adder_1bit
 # used by fa_top) are always available; the top-level <dut> file is included
@@ -120,13 +197,21 @@ set files $design_files
 if {!$no_tb && [file exists $tb]} { lappend files $tb }
 run_tool xvlog -sv {*}$files -log xvlog.log
 
+# ---- 1b. lint (-lint only; design only, <dut> as top) ----------------------
+# xvlog/xelab don't report undriven/unused nets; the Vivado RTL linter does.
+# Its findings are printed and go into xelab.log (after elaboration) or xvlog.log.
+set lint_msgs {}
+if {$do_lint} { set lint_msgs [run_lint] }
+
 if {!$do_sim} {
+    if {$do_lint} { append_lint xvlog.log $lint_msgs }
     puts "\nCompile of '$dut' done. Outputs in $workdir"
     exit 0
 }
 
 # ---- 2. elaborate ----------------------------------------------------------
 run_tool xelab $top -debug typical --timescale 1ns/1ps -s $snap -log xelab.log
+if {$do_lint} { append_lint xelab.log $lint_msgs }
 
 # ---- 2b. design only (-no_tb): nothing to simulate -------------------------
 if {$no_tb} {
