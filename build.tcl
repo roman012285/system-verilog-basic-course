@@ -111,7 +111,12 @@ proc run_tool {tool args} {
 }
 
 # ---- 1. compile (-hw) ------------------------------------------------------
-set files [list $src]
+# Compile every design file in source/ so submodules (e.g. full_adder_1bit
+# used by fa_top) are always available; the top-level <dut> file is included
+# even when it came from the fallback location.
+set design_files [lsort [glob -nocomplain -directory [file join $root source] *.sv]]
+if {[lsearch -exact $design_files $src] < 0} { lappend design_files $src }
+set files $design_files
 if {!$no_tb && [file exists $tb]} { lappend files $tb }
 run_tool xvlog -sv {*}$files -log xvlog.log
 
@@ -131,7 +136,9 @@ if {$no_tb} {
     }
     # Open the elaborated (RTL) design in Vivado and show its schematic.
     set fh [open rtl_elab.tcl w]
-    puts $fh "read_verilog -sv {[file normalize $src]}"
+    foreach f $design_files {
+        puts $fh "read_verilog -sv {[file normalize $f]}"
+    }
     puts $fh "synth_design -rtl -top $dut -part $part"
     puts $fh "catch {show_schematic \[concat \[get_cells\] \[get_ports\] \[get_nets\]\]}"
     close $fh
