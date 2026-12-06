@@ -1,4 +1,4 @@
-#!/usr/bin/env xtclsh
+#!/usr/bin/env xtclsh.bat
 # ---------------------------------------------------------------------------
 # build.tcl - Vivado (xsim) compile / elaborate / simulate flow
 #
@@ -11,6 +11,13 @@
 #   build.tcl -dut <dut> -hw              compile only
 #   build.tcl -dut <dut> -hw -sim         compile + elaborate + simulate
 #   build.tcl -dut <dut> -hw -sim -gui    same, in the Vivado simulator GUI
+#
+#   -no_tb   ignore the testbench; use only source/<dut>.sv with <dut> as top
+#   build.tcl -dut <dut> -hw -no_tb              compile the design only
+#   build.tcl -dut <dut> -hw -sim -no_tb         compile + elaborate the design
+#   build.tcl -dut <dut> -hw -sim -gui -no_tb    + open the elaborated design
+#                                                (RTL schematic) in Vivado
+#   -part <part>   FPGA part used for the RTL elaboration (default below)
 # ---------------------------------------------------------------------------
 
 # Wrap text in ANSI red so errors stand out in the terminal.
@@ -19,7 +26,7 @@ proc red {msg} {
 }
 
 proc usage {} {
-    puts "Usage: build.tcl -dut <dut_name> -hw \[-sim\] \[-gui\]"
+    puts "Usage: build.tcl -dut <dut_name> -hw \[-sim\] \[-gui\] \[-no_tb\] \[-part <part>\]"
     exit 1
 }
 
@@ -30,17 +37,21 @@ proc die {msg} {
 
 # ---- parse arguments -------------------------------------------------------
 set dut ""
-set do_hw  0
-set do_sim 0
-set do_gui 0
+set do_hw   0
+set do_sim  0
+set do_gui  0
+set no_tb   0
+set part    "xc7a35tcpg236-1"
 
 for {set i 0} {$i < [llength $argv]} {incr i} {
     set arg [lindex $argv $i]
     switch -- $arg {
-        -dut  { incr i; set dut [lindex $argv $i] }
-        -hw   { set do_hw  1 }
-        -sim  { set do_sim 1 }
-        -gui  { set do_gui 1 }
+        -dut   { incr i; set dut  [lindex $argv $i] }
+        -part  { incr i; set part [lindex $argv $i] }
+        -hw    { set do_hw  1 }
+        -sim   { set do_sim 1 }
+        -gui   { set do_gui 1 }
+        -no_tb { set no_tb  1 }
         -h - -help { usage }
         default { puts stderr [red "Unknown option: $arg"]; usage }
     }
@@ -54,10 +65,12 @@ if {$do_gui && !$do_sim} { die "-gui requires -sim" }
 set root    [file dirname [file normalize [info script]]]
 set src     [file join $root source "${dut}.sv"]
 set tb      [file join $root verif  "${dut}_tb.sv"]
-# Fall back to files sitting next to this script (e.g. the home directory)
-if {![file exists $src]} { set src [file join $root "${dut}.sv"] }
-if {![file exists $tb]}  { set tb  [file join $root "${dut}_tb.sv"] }
-set top     "${dut}_tb"
+if {!$no_tb} {
+    # Fall back to files sitting next to this script (e.g. the home directory)
+    if {![file exists $src]} { set src [file join $root "${dut}.sv"] }
+    if {![file exists $tb]}  { set tb  [file join $root "${dut}_tb.sv"] }
+}
+set top     [expr {$no_tb ? $dut : "${dut}_tb"}]
 set snap    "${dut}_snap"
 set workdir [file join $root build $dut]
 
@@ -68,7 +81,7 @@ if {[info exists ::env(XILINX_VIVADO)]} {
 }
 
 if {![file exists $src]} { die "design not found: $src" }
-if {$do_sim && ![file exists $tb]} { die "testbench not found: $tb" }
+if {$do_sim && !$no_tb && ![file exists $tb]} { die "testbench not found: $tb" }
 
 file mkdir $workdir
 cd $workdir
@@ -99,7 +112,7 @@ proc run_tool {tool args} {
 
 # ---- 1. compile (-hw) ------------------------------------------------------
 set files [list $src]
-if {[file exists $tb]} { lappend files $tb }
+if {!$no_tb && [file exists $tb]} { lappend files $tb }
 run_tool xvlog -sv {*}$files -log xvlog.log
 
 if {!$do_sim} {
@@ -109,6 +122,24 @@ if {!$do_sim} {
 
 # ---- 2. elaborate ----------------------------------------------------------
 run_tool xelab $top -debug typical --timescale 1ns/1ps -s $snap -log xelab.log
+
+# ---- 2b. design only (-no_tb): nothing to simulate -------------------------
+if {$no_tb} {
+    if {!$do_gui} {
+        puts "\nElaboration of '$dut' (no testbench) done. Outputs in $workdir"
+        exit 0
+    }
+    # Open the elaborated (RTL) design in Vivado and show its schematic.
+    set fh [open rtl_elab.tcl w]
+    puts $fh "read_verilog -sv {[file normalize $src]}"
+    puts $fh "synth_design -rtl -top $dut -part $part"
+    puts $fh "catch {show_schematic \[concat \[get_cells\] \[get_ports\] \[get_nets\]\]}"
+    close $fh
+    run_tool vivado -mode gui -source rtl_elab.tcl \
+        -log vivado.log -journal vivado.jou
+    puts "\nVivado RTL view of '$dut' closed. Outputs in $workdir"
+    exit 0
+}
 
 # ---- 3. simulate -----------------------------------------------------------
 if {$do_gui} {
