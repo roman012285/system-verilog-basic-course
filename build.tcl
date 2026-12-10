@@ -27,6 +27,10 @@
 #            Adds ~10-15 s. Works with any of the modes above.
 #   build.tcl -dut <dut> -hw -lint               compile + lint
 #   build.tcl -dut <dut> -hw -sim -no_tb -lint   compile + lint + elaborate
+#   -only    use only the <dut> design file (plus its testbench) instead of
+#            every file in source/. Faster, but fails if <dut> instantiates
+#            modules defined in other files. Works with any of the modes above.
+#   build.tcl -dut <dut> -hw -sim -only          compile + simulate <dut> only
 # ---------------------------------------------------------------------------
 
 # Wrap text in ANSI red so errors stand out in the terminal.
@@ -35,7 +39,7 @@ proc red {msg} {
 }
 
 proc usage {} {
-    puts "Usage: build.tcl -dut <dut_name> -hw \[-sim\] \[-gui\] \[-no_tb\] \[-lint\] \[-part <part>\]"
+    puts "Usage: build.tcl -dut <dut_name> -hw \[-sim\] \[-gui\] \[-no_tb\] \[-lint\] \[-only\] \[-part <part>\]"
     exit 1
 }
 
@@ -51,6 +55,7 @@ set do_sim  0
 set do_gui  0
 set no_tb   0
 set do_lint 0
+set only    0
 set part    "xc7a35tcpg236-1"
 
 for {set i 0} {$i < [llength $argv]} {incr i} {
@@ -63,6 +68,7 @@ for {set i 0} {$i < [llength $argv]} {incr i} {
         -gui   { set do_gui 1 }
         -no_tb { set no_tb  1 }
         -lint  { set do_lint 1 }
+        -only  { set only    1 }
         -h - -help { usage }
         default { puts stderr [red "Unknown option: $arg"]; usage }
     }
@@ -190,9 +196,13 @@ proc append_lint {log msgs} {
 # ---- 1. compile (-hw) ------------------------------------------------------
 # Compile every design file in source/ so submodules (e.g. full_adder_1bit
 # used by fa_top) are always available; the top-level <dut> file is included
-# even when it came from the fallback location.
-set design_files [lsort [glob -nocomplain -directory [file join $root source] *.sv]]
-if {[lsearch -exact $design_files $src] < 0} { lappend design_files $src }
+# even when it came from the fallback location. With -only, just <dut>'s file.
+if {$only} {
+    set design_files [list $src]
+} else {
+    set design_files [lsort [glob -nocomplain -directory [file join $root source] *.sv]]
+    if {[lsearch -exact $design_files $src] < 0} { lappend design_files $src }
+}
 set files $design_files
 if {!$no_tb && [file exists $tb]} { lappend files $tb }
 run_tool xvlog -sv {*}$files -log xvlog.log
