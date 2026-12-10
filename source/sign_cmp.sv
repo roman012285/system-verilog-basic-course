@@ -23,17 +23,14 @@ module sign_cmp
 
 always_comb begin
     a_greater = '0;
-    equal     = '0;
     a_smaller = '0;
+    equal = (data_a == data_b) ? 1'b1 : 1'b0;
     if(sign) begin: signed_logic
         if($signed(data_a) > $signed(data_b)) begin
             a_greater  = 1'b1;
         end
         else if($signed(data_a) < $signed(data_b)) begin
             a_smaller = 1'b1;
-        end
-        else begin
-            equal = 1'b1;
         end
     end
     else begin: unsigned_logic
@@ -42,9 +39,6 @@ always_comb begin
         end
         else if(data_a < data_b) begin
             a_smaller = 1'b1;
-        end
-        else begin
-            equal = 1'b1;
         end
     end
 end
