@@ -5,6 +5,8 @@
 # Workspace layout (relative to this script):
 #   source/<dut>.sv      - design
 #   verif/<dut>_tb.sv    - testbench (top module must be named <dut>_tb)
+#   common/*.vh          - shared include files (`include "x.vh"), searched by
+#                          xvlog and by every synth_design run (lint/RTL/imp)
 #   build/<dut>/         - generated outputs (logs, xsim.dir, ...)
 #
 # Usage:
@@ -108,6 +110,7 @@ if {!$no_tb} {
 set top     [expr {$no_tb ? $dut : "${dut}_tb"}]
 set snap    "${dut}_snap"
 set workdir [file join $root build $dut]
+set inc_dir [file join $root common]
 
 if {[info exists ::env(XILINX_VIVADO)]} {
     set vivado_bin [file join $::env(XILINX_VIVADO) bin]
@@ -153,12 +156,12 @@ proc yellow {msg} {
 # WARNING/CRITICAL WARNING/ERROR lines and return them. Never fails the build:
 # a non-synthesizable design just shows up as lint errors.
 proc run_lint {} {
-    global vivado_bin tcl_platform design_files dut part
+    global vivado_bin tcl_platform design_files dut part inc_dir
     set fh [open lint.tcl w]
     foreach f $design_files {
         puts $fh "read_verilog -sv {[file normalize $f]}"
     }
-    puts $fh "synth_design -lint -top $dut -part $part"
+    puts $fh "synth_design -lint -top $dut -part $part -include_dirs {$inc_dir}"
     close $fh
     file delete -force lint.log
     if {$tcl_platform(platform) eq "windows"} {
@@ -223,7 +226,7 @@ if {$only} {
 }
 set files $design_files
 if {!$no_tb && [file exists $tb]} { lappend files $tb }
-run_tool xvlog -sv {*}$files -log xvlog.log
+run_tool xvlog -sv -i $inc_dir {*}$files -log xvlog.log
 
 # ---- 1b. lint (-lint only; design only, <dut> as top) ----------------------
 # xvlog/xelab don't report undriven/unused nets; the Vivado RTL linter does.
@@ -238,7 +241,7 @@ if {$do_imp} {
     foreach f $design_files {
         puts $fh "read_verilog -sv {[file normalize $f]}"
     }
-    puts $fh "synth_design -top $dut -part $part"
+    puts $fh "synth_design -top $dut -part $part -include_dirs {$inc_dir}"
     puts $fh "opt_design"
     puts $fh "place_design"
     puts $fh "route_design"
@@ -273,7 +276,7 @@ if {$no_tb} {
     foreach f $design_files {
         puts $fh "read_verilog -sv {[file normalize $f]}"
     }
-    puts $fh "synth_design -rtl -top $dut -part $part"
+    puts $fh "synth_design -rtl -top $dut -part $part -include_dirs {$inc_dir}"
     puts $fh "catch {show_schematic \[concat \[get_cells\] \[get_ports\] \[get_nets\]\]}"
     close $fh
     run_tool vivado -mode gui -source rtl_elab.tcl \
