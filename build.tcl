@@ -5,6 +5,8 @@
 # Workspace layout (relative to this script):
 #   source/<dut>.sv      - design
 #   verif/<dut>_tb.sv    - testbench (top module must be named <dut>_tb)
+#   common/*.vh          - shared include files (`include "x.vh"), searched by
+#                          xvlog and by every synth_design run (lint/RTL/imp)
 #   build/<dut>/         - generated outputs (logs, xsim.dir, ...)
 #
 # Usage:
@@ -31,6 +33,15 @@
 #            every file in source/. Faster, but fails if <dut> instantiates
 #            modules defined in other files. Works with any of the modes above.
 #   build.tcl -dut <dut> -hw -sim -only          compile + simulate <dut> only
+#   -imp     run full implementation (synth_design + opt/place/route_design)
+#            on the design (source/ only, <dut> as top, -part) and open the
+#            implemented design in Vivado showing its schematic (the real
+#            FPGA primitives: LUTs, FDRE/FDCE, IBUF/OBUF, BUFG). The
+#            testbench is not used. -gui is optional (the GUI always opens);
+#            -sim is ignored (no simulation is run).
+#            Reports go to build/<dut>/imp_utilization.rpt / imp_timing.rpt.
+#   build.tcl -dut <dut> -hw -imp                compile + implement + GUI
+#   build.tcl -dut <dut> -hw -lint -imp          compile + lint + implement
 # ---------------------------------------------------------------------------
 
 # Wrap text in ANSI red so errors stand out in the terminal.
@@ -39,7 +50,7 @@ proc red {msg} {
 }
 
 proc usage {} {
-    puts "Usage: build.tcl -dut <dut_name> -hw \[-sim\] \[-gui\] \[-no_tb\] \[-lint\] \[-only\] \[-part <part>\]"
+    puts "Usage: build.tcl -dut <dut_name> -hw \[-sim\] \[-gui\] \[-no_tb\] \[-lint\] \[-only\] \[-imp\] \[-part <part>\]"
     exit 1
 }
 
@@ -56,6 +67,7 @@ set do_gui  0
 set no_tb   0
 set do_lint 0
 set only    0
+set do_imp  0
 set part    "xc7a35tcpg236-1"
 
 for {set i 0} {$i < [llength $argv]} {incr i} {
@@ -69,6 +81,7 @@ for {set i 0} {$i < [llength $argv]} {incr i} {
         -no_tb { set no_tb  1 }
         -lint  { set do_lint 1 }
         -only  { set only    1 }
+        -imp   { set do_imp  1 }
         -h - -help { usage }
         default { puts stderr [red "Unknown option: $arg"]; usage }
     }
@@ -76,7 +89,14 @@ for {set i 0} {$i < [llength $argv]} {incr i} {
 
 if {$dut eq ""} { puts stderr [red "Missing -dut"]; usage }
 if {!$do_hw}    { puts stderr [red "Missing -hw"];  usage }
-if {$do_gui && !$do_sim} { die "-gui requires -sim" }
+if {$do_gui && !$do_sim && !$do_imp} { die "-gui requires -sim (or -imp)" }
+# Implementation works on the design only and always opens the Vivado GUI:
+# never use the testbench; -sim/-gui are accepted but have no extra effect.
+if {$do_imp} {
+    if {$do_sim} { puts "NOTE: -imp given, -sim ignored (no simulation is run)" }
+    set no_tb  1
+    set do_sim 0
+}
 
 # ---- paths -----------------------------------------------------------------
 set root    [file dirname [file normalize [info script]]]
@@ -90,6 +110,7 @@ if {!$no_tb} {
 set top     [expr {$no_tb ? $dut : "${dut}_tb"}]
 set snap    "${dut}_snap"
 set workdir [file join $root build $dut]
+set inc_dir [file join $root common]
 
 if {[info exists ::env(XILINX_VIVADO)]} {
     set vivado_bin [file join $::env(XILINX_VIVADO) bin]
@@ -135,12 +156,12 @@ proc yellow {msg} {
 # WARNING/CRITICAL WARNING/ERROR lines and return them. Never fails the build:
 # a non-synthesizable design just shows up as lint errors.
 proc run_lint {} {
-    global vivado_bin tcl_platform design_files dut part
+    global vivado_bin tcl_platform design_files dut part inc_dir
     set fh [open lint.tcl w]
     foreach f $design_files {
         puts $fh "read_verilog -sv {[file normalize $f]}"
     }
-    puts $fh "synth_design -lint -top $dut -part $part"
+    puts $fh "synth_design -lint -top $dut -part $part -include_dirs {$inc_dir}"
     close $fh
     file delete -force lint.log
     if {$tcl_platform(platform) eq "windows"} {
@@ -205,13 +226,34 @@ if {$only} {
 }
 set files $design_files
 if {!$no_tb && [file exists $tb]} { lappend files $tb }
-run_tool xvlog -sv {*}$files -log xvlog.log
+run_tool xvlog -sv -i $inc_dir {*}$files -log xvlog.log
 
 # ---- 1b. lint (-lint only; design only, <dut> as top) ----------------------
 # xvlog/xelab don't report undriven/unused nets; the Vivado RTL linter does.
 # Its findings are printed and go into xelab.log (after elaboration) or xvlog.log.
 set lint_msgs {}
 if {$do_lint} { set lint_msgs [run_lint] }
+
+# ---- 1c. implementation (-imp): synth + opt/place/route, open in Vivado -----
+if {$do_imp} {
+    if {$do_lint} { append_lint xvlog.log $lint_msgs }
+    set fh [open imp.tcl w]
+    foreach f $design_files {
+        puts $fh "read_verilog -sv {[file normalize $f]}"
+    }
+    puts $fh "synth_design -top $dut -part $part -include_dirs {$inc_dir}"
+    puts $fh "opt_design"
+    puts $fh "place_design"
+    puts $fh "route_design"
+    puts $fh "report_utilization -file imp_utilization.rpt"
+    puts $fh "report_timing_summary -file imp_timing.rpt"
+    puts $fh "catch {show_schematic \[concat \[get_cells\] \[get_ports\] \[get_nets\]\]}"
+    close $fh
+    run_tool vivado -mode gui -source imp.tcl \
+        -log imp.log -journal imp.jou
+    puts "\nVivado implemented view of '$dut' closed. Outputs in $workdir"
+    exit 0
+}
 
 if {!$do_sim} {
     if {$do_lint} { append_lint xvlog.log $lint_msgs }
@@ -234,7 +276,7 @@ if {$no_tb} {
     foreach f $design_files {
         puts $fh "read_verilog -sv {[file normalize $f]}"
     }
-    puts $fh "synth_design -rtl -top $dut -part $part"
+    puts $fh "synth_design -rtl -top $dut -part $part -include_dirs {$inc_dir}"
     puts $fh "catch {show_schematic \[concat \[get_cells\] \[get_ports\] \[get_nets\]\]}"
     close $fh
     run_tool vivado -mode gui -source rtl_elab.tcl \
