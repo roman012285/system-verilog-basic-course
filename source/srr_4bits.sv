@@ -1,5 +1,6 @@
 // 4 bit shift right register
 
+`include "macros.vh"
 
 module srr_4bits
 (
@@ -16,19 +17,10 @@ module srr_4bits
 
 assign DataOutQ100H = DataInQ100H;
 
-always_ff @(posedge Clock) begin
-    if(Rst) begin
-        DataOutQ101H <= '0;
-        DataOutQ102H <= '0;
-        DataOutQ103H <= '0;
-        DataOutQ104H <= '0;
-    end
-    else begin
-       DataOutQ101H <= DataInQ100H;
-       DataOutQ102H <= DataOutQ101H; 
-       DataOutQ103H <= DataOutQ102H;
-       DataOutQ104H <= DataOutQ103H;
-    end
-end
+`DFF_SRST(DataOutQ101H, DataInQ100H, Clock, Rst)
+`DFF_SRST(DataOutQ102H, DataOutQ101H, Clock, Rst)
+`DFF_SRST(DataOutQ103H, DataOutQ102H, Clock, Rst)
+`DFF_SRST(DataOutQ104H, DataOutQ103H, Clock, Rst)
+
 
 endmodule
