@@ -31,6 +31,15 @@
 #            every file in source/. Faster, but fails if <dut> instantiates
 #            modules defined in other files. Works with any of the modes above.
 #   build.tcl -dut <dut> -hw -sim -only          compile + simulate <dut> only
+#   -imp     run full implementation (synth_design + opt/place/route_design)
+#            on the design (source/ only, <dut> as top, -part) and open the
+#            implemented design in Vivado showing its schematic (the real
+#            FPGA primitives: LUTs, FDRE/FDCE, IBUF/OBUF, BUFG). The
+#            testbench is not used. -gui is optional (the GUI always opens);
+#            -sim is ignored (no simulation is run).
+#            Reports go to build/<dut>/imp_utilization.rpt / imp_timing.rpt.
+#   build.tcl -dut <dut> -hw -imp                compile + implement + GUI
+#   build.tcl -dut <dut> -hw -lint -imp          compile + lint + implement
 # ---------------------------------------------------------------------------
 
 # Wrap text in ANSI red so errors stand out in the terminal.
@@ -39,7 +48,7 @@ proc red {msg} {
 }
 
 proc usage {} {
-    puts "Usage: build.tcl -dut <dut_name> -hw \[-sim\] \[-gui\] \[-no_tb\] \[-lint\] \[-only\] \[-part <part>\]"
+    puts "Usage: build.tcl -dut <dut_name> -hw \[-sim\] \[-gui\] \[-no_tb\] \[-lint\] \[-only\] \[-imp\] \[-part <part>\]"
     exit 1
 }
 
@@ -56,6 +65,7 @@ set do_gui  0
 set no_tb   0
 set do_lint 0
 set only    0
+set do_imp  0
 set part    "xc7a35tcpg236-1"
 
 for {set i 0} {$i < [llength $argv]} {incr i} {
@@ -69,6 +79,7 @@ for {set i 0} {$i < [llength $argv]} {incr i} {
         -no_tb { set no_tb  1 }
         -lint  { set do_lint 1 }
         -only  { set only    1 }
+        -imp   { set do_imp  1 }
         -h - -help { usage }
         default { puts stderr [red "Unknown option: $arg"]; usage }
     }
@@ -76,7 +87,14 @@ for {set i 0} {$i < [llength $argv]} {incr i} {
 
 if {$dut eq ""} { puts stderr [red "Missing -dut"]; usage }
 if {!$do_hw}    { puts stderr [red "Missing -hw"];  usage }
-if {$do_gui && !$do_sim} { die "-gui requires -sim" }
+if {$do_gui && !$do_sim && !$do_imp} { die "-gui requires -sim (or -imp)" }
+# Implementation works on the design only and always opens the Vivado GUI:
+# never use the testbench; -sim/-gui are accepted but have no extra effect.
+if {$do_imp} {
+    if {$do_sim} { puts "NOTE: -imp given, -sim ignored (no simulation is run)" }
+    set no_tb  1
+    set do_sim 0
+}
 
 # ---- paths -----------------------------------------------------------------
 set root    [file dirname [file normalize [info script]]]
@@ -212,6 +230,27 @@ run_tool xvlog -sv {*}$files -log xvlog.log
 # Its findings are printed and go into xelab.log (after elaboration) or xvlog.log.
 set lint_msgs {}
 if {$do_lint} { set lint_msgs [run_lint] }
+
+# ---- 1c. implementation (-imp): synth + opt/place/route, open in Vivado -----
+if {$do_imp} {
+    if {$do_lint} { append_lint xvlog.log $lint_msgs }
+    set fh [open imp.tcl w]
+    foreach f $design_files {
+        puts $fh "read_verilog -sv {[file normalize $f]}"
+    }
+    puts $fh "synth_design -top $dut -part $part"
+    puts $fh "opt_design"
+    puts $fh "place_design"
+    puts $fh "route_design"
+    puts $fh "report_utilization -file imp_utilization.rpt"
+    puts $fh "report_timing_summary -file imp_timing.rpt"
+    puts $fh "catch {show_schematic \[concat \[get_cells\] \[get_ports\] \[get_nets\]\]}"
+    close $fh
+    run_tool vivado -mode gui -source imp.tcl \
+        -log imp.log -journal imp.jou
+    puts "\nVivado implemented view of '$dut' closed. Outputs in $workdir"
+    exit 0
+}
 
 if {!$do_sim} {
     if {$do_lint} { append_lint xvlog.log $lint_msgs }
