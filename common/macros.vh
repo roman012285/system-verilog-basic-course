@@ -47,4 +47,16 @@ always_ff @(posedge Clk) begin              \
     else if (En) Q <= D;                    \
 end
 
+// 6. DFF with enable, no reset
+`define DFF_EN(Q, D, Clk, En)               \
+always_ff @(posedge Clk) begin              \
+    if (En) Q <= D;                         \
+end
+
+`define DFF_SRST_VAL(Q, D, Clk, Rst, RstVal) \
+always_ff @(posedge Clk) begin              \
+    if (Rst) Q <= RstVal;                   \
+    else     Q <= D;                        \
+end
+
 `endif // MACROS_VH

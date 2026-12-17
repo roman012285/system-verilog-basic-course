@@ -7,6 +7,9 @@
 #   verif/<dut>_tb.sv    - testbench (top module must be named <dut>_tb)
 #   common/*.vh          - shared include files (`include "x.vh"), searched by
 #                          xvlog and by every synth_design run (lint/RTL/imp)
+#   packages             - any .sv file in source/ (or common/) that declares
+#                          `package <name>;` is compiled first, in every mode
+#                          (also with -only), so modules can import it
 #   build/<dut>/         - generated outputs (logs, xsim.dir, ...)
 #
 # Usage:
@@ -217,13 +220,35 @@ proc append_lint {log msgs} {
 # ---- 1. compile (-hw) ------------------------------------------------------
 # Compile every design file in source/ so submodules (e.g. full_adder_1bit
 # used by fa_top) are always available; the top-level <dut> file is included
-# even when it came from the fallback location. With -only, just <dut>'s file.
+# even when it came from the fallback location. With -only, just <dut>'s file
+# (plus the package files).
+#
+# Package files (a file that declares `package <name>;`, in source/ or
+# common/) are always compiled first, so any module can `import <name>::*;`
+# no matter how the files sort alphabetically, also with -only.
+proc is_package_file {f} {
+    set fh [open $f r]
+    set text [read $fh]
+    close $fh
+    return [regexp -line {^\s*package\s+\w+\s*;} $text]
+}
+set pkg_files {}
+foreach f [lsort [concat \
+        [glob -nocomplain -directory [file join $root source] *.sv] \
+        [glob -nocomplain -directory $inc_dir *.sv]]] {
+    if {[is_package_file $f]} { lappend pkg_files $f }
+}
 if {$only} {
     set design_files [list $src]
 } else {
     set design_files [lsort [glob -nocomplain -directory [file join $root source] *.sv]]
     if {[lsearch -exact $design_files $src] < 0} { lappend design_files $src }
 }
+set other_files {}
+foreach f $design_files {
+    if {[lsearch -exact $pkg_files $f] < 0} { lappend other_files $f }
+}
+set design_files [concat $pkg_files $other_files]
 set files $design_files
 if {!$no_tb && [file exists $tb]} { lappend files $tb }
 run_tool xvlog -sv -i $inc_dir {*}$files -log xvlog.log
