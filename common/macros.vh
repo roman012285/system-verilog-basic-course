@@ -47,4 +47,10 @@ always_ff @(posedge Clk) begin              \
     else if (En) Q <= D;                    \
 end
 
+// 6. DFF with enable, no reset
+`define DFF_EN(Q, D, Clk, En)               \
+always_ff @(posedge Clk) begin              \
+    if (En) Q <= D;                         \
+end
+
 `endif // MACROS_VH
