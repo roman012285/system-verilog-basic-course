@@ -53,6 +53,7 @@ always_ff @(posedge Clk) begin              \
     if (En) Q <= D;                         \
 end
 
+// 7. DFF with sync reset (active high) and reset value
 `define DFF_SRST_VAL(Q, D, Clk, Rst, RstVal) \
 always_ff @(posedge Clk) begin              \
     if (Rst) Q <= RstVal;                   \
