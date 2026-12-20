@@ -439,14 +439,20 @@ class BuildGui(tk.Tk):
                 path = os.path.join(SOURCE_DIR, fn)
                 if os.path.isfile(path) and fn.lower().endswith(".sv"):
                     self.sources.append(fn[:-3])
-                elif os.path.isfile(os.path.join(path, fn + ".sv")):
-                    # DUT in its own folder: source/<dut>/<dut>.sv
-                    self.sources.append(fn)
+                elif os.path.isdir(path):
+                    # DUTs in a sub-folder: source/<dir>/<dut>.sv
+                    for sub in os.listdir(path):
+                        if sub.lower().endswith(".sv"):
+                            self.sources.append(sub[:-3])
             self.sources = sorted(set(self.sources), key=str.lower)
+        tb_names = set()
+        if os.path.isdir(VERIF_DIR):
+            for fn in os.listdir(VERIF_DIR):
+                path = os.path.join(VERIF_DIR, fn)
+                names = os.listdir(path) if os.path.isdir(path) else [fn]
+                tb_names.update(n for n in names if n.endswith("_tb.sv"))
         for i, name in enumerate(self.sources):
-            has_tb = any(os.path.isfile(p) for p in (
-                os.path.join(VERIF_DIR, name + "_tb.sv"),
-                os.path.join(VERIF_DIR, name, name + "_tb.sv")))
+            has_tb = name + "_tb.sv" in tb_names
             self.src_list.insert("end",
                                  f" {name:<20} {'✔' if has_tb else ' '}")
             self.src_list.itemconfig(

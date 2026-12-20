@@ -4,9 +4,9 @@
 #
 # Workspace layout (relative to this script):
 #   source/<dut>.sv      - design
-#     or source/<dut>/<dut>.sv   (all .sv files in source/<dir>/ are compiled)
+#     or source/<dir>/<dut>.sv   (any folder; all .sv in source/<dir>/ compiled)
 #   verif/<dut>_tb.sv    - testbench (top module must be named <dut>_tb)
-#     or verif/<dut>/<dut>_tb.sv
+#     or verif/<dir>/<dut>_tb.sv
 #   common/*.vh          - shared include files (`include "x.vh"), searched by
 #                          xvlog and by every synth_design run (lint/RTL/imp)
 #   packages             - any .sv file in source/ (or common/) that declares
@@ -36,7 +36,7 @@
 #   build.tcl -dut <dut> -hw -sim -no_tb -lint   compile + lint + elaborate
 #   -only    use only the <dut> design file (plus its testbench) instead of
 #            every file in source/. Faster, but fails if <dut> instantiates
-#            modules defined in other files. For a DUT in source/<dut>/, every
+#            modules defined in other files. For a DUT in source/<dir>/, every
 #            file of that folder is used. Works with any of the modes above.
 #   build.tcl -dut <dut> -hw -sim -only          compile + simulate <dut> only
 #   -imp     run full implementation (synth_design + opt/place/route_design)
@@ -108,15 +108,27 @@ if {$do_imp} {
 set root    [file dirname [file normalize [info script]]]
 set src     [file join $root source "${dut}.sv"]
 set tb      [file join $root verif  "${dut}_tb.sv"]
-# A DUT may also live in its own folder: source/<dut>/<dut>.sv and
-# verif/<dut>/<dut>_tb.sv (the flat location is checked first).
+# A DUT may also live in a sub-folder: source/<dir>/<dut>.sv and
+# verif/<dir>/<dut>_tb.sv (the flat location is checked first, then
+# <dir> = <dut>, then any other folder; it is an error if more than one
+# other folder holds the file).
+proc find_in_subdirs {dir dut fname} {
+    if {[file exists [file join $dir $dut $fname]]} {
+        return [file join $dir $dut $fname]
+    }
+    set hits [lsort [glob -nocomplain -directory $dir -types f */$fname]]
+    if {[llength $hits] > 1} {
+        die "$fname found in more than one folder:\n  [join $hits "\n  "]"
+    }
+    return [lindex $hits 0]
+}
 if {![file exists $src]} {
-    set alt [file join $root source $dut "${dut}.sv"]
-    if {[file exists $alt]} { set src $alt }
+    set alt [find_in_subdirs [file join $root source] $dut "${dut}.sv"]
+    if {$alt ne ""} { set src $alt }
 }
 if {![file exists $tb]} {
-    set alt [file join $root verif $dut "${dut}_tb.sv"]
-    if {[file exists $alt]} { set tb $alt }
+    set alt [find_in_subdirs [file join $root verif] $dut "${dut}_tb.sv"]
+    if {$alt ne ""} { set tb $alt }
 }
 if {!$no_tb} {
     # Fall back to files sitting next to this script (e.g. the home directory)
@@ -134,7 +146,9 @@ if {[info exists ::env(XILINX_VIVADO)]} {
     set vivado_bin "C:/Xilinx/2025.1/Vivado/bin"
 }
 
-if {![file exists $src]} { die "design not found: $src" }
+if {![file exists $src]} {
+    die "design not found: ${dut}.sv (looked in source/, source/*/ and $root)"
+}
 if {$do_sim && !$no_tb && ![file exists $tb]} { die "testbench not found: $tb" }
 
 file mkdir $workdir
@@ -259,9 +273,9 @@ foreach f [lsort [concat \
     if {[is_package_file $f]} { lappend pkg_files $f }
 }
 if {$only} {
-    # A DUT in its own folder (source/<dut>/) brings every file of that
+    # A DUT in a sub-folder (source/<dir>/) brings every file of that
     # folder, so its submodules are found; a flat DUT just its own file.
-    if {[file tail [file dirname $src]] eq $dut} {
+    if {[file dirname [file dirname $src]] eq [file join $root source]} {
         set design_files [lsort [glob -nocomplain -directory [file dirname $src] *.sv]]
     } else {
         set design_files [list $src]
