@@ -4,7 +4,9 @@
 #
 # Workspace layout (relative to this script):
 #   source/<dut>.sv      - design
+#     or source/<dut>/<dut>.sv   (all .sv files in source/<dir>/ are compiled)
 #   verif/<dut>_tb.sv    - testbench (top module must be named <dut>_tb)
+#     or verif/<dut>/<dut>_tb.sv
 #   common/*.vh          - shared include files (`include "x.vh"), searched by
 #                          xvlog and by every synth_design run (lint/RTL/imp)
 #   packages             - any .sv file in source/ (or common/) that declares
@@ -34,7 +36,8 @@
 #   build.tcl -dut <dut> -hw -sim -no_tb -lint   compile + lint + elaborate
 #   -only    use only the <dut> design file (plus its testbench) instead of
 #            every file in source/. Faster, but fails if <dut> instantiates
-#            modules defined in other files. Works with any of the modes above.
+#            modules defined in other files. For a DUT in source/<dut>/, every
+#            file of that folder is used. Works with any of the modes above.
 #   build.tcl -dut <dut> -hw -sim -only          compile + simulate <dut> only
 #   -imp     run full implementation (synth_design + opt/place/route_design)
 #            on the design (source/ only, <dut> as top, -part) and open the
@@ -105,6 +108,16 @@ if {$do_imp} {
 set root    [file dirname [file normalize [info script]]]
 set src     [file join $root source "${dut}.sv"]
 set tb      [file join $root verif  "${dut}_tb.sv"]
+# A DUT may also live in its own folder: source/<dut>/<dut>.sv and
+# verif/<dut>/<dut>_tb.sv (the flat location is checked first).
+if {![file exists $src]} {
+    set alt [file join $root source $dut "${dut}.sv"]
+    if {[file exists $alt]} { set src $alt }
+}
+if {![file exists $tb]} {
+    set alt [file join $root verif $dut "${dut}_tb.sv"]
+    if {[file exists $alt]} { set tb $alt }
+}
 if {!$no_tb} {
     # Fall back to files sitting next to this script (e.g. the home directory)
     if {![file exists $src]} { set src [file join $root "${dut}.sv"] }
@@ -232,16 +245,29 @@ proc is_package_file {f} {
     close $fh
     return [regexp -line {^\s*package\s+\w+\s*;} $text]
 }
+# All design files: source/*.sv plus source/<dir>/*.sv (one folder level).
+proc source_files {root} {
+    set sdir [file join $root source]
+    return [lsort [concat \
+        [glob -nocomplain -directory $sdir *.sv] \
+        [glob -nocomplain -directory $sdir */*.sv]]]
+}
 set pkg_files {}
 foreach f [lsort [concat \
-        [glob -nocomplain -directory [file join $root source] *.sv] \
+        [source_files $root] \
         [glob -nocomplain -directory $inc_dir *.sv]]] {
     if {[is_package_file $f]} { lappend pkg_files $f }
 }
 if {$only} {
-    set design_files [list $src]
+    # A DUT in its own folder (source/<dut>/) brings every file of that
+    # folder, so its submodules are found; a flat DUT just its own file.
+    if {[file tail [file dirname $src]] eq $dut} {
+        set design_files [lsort [glob -nocomplain -directory [file dirname $src] *.sv]]
+    } else {
+        set design_files [list $src]
+    }
 } else {
-    set design_files [lsort [glob -nocomplain -directory [file join $root source] *.sv]]
+    set design_files [source_files $root]
     if {[lsearch -exact $design_files $src] < 0} { lappend design_files $src }
 }
 set other_files {}
