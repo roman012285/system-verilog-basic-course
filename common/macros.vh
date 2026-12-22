@@ -60,4 +60,11 @@ always_ff @(posedge Clk) begin              \
     else     Q <= D;                        \
 end
 
+// 8. DFF with async reset (active low) and reset value
+`define DFF_ARST_N_VAL(Q, D, Clk, RstN, RstVal) \
+always_ff @(posedge Clk or negedge RstN) begin  \
+    if (!RstN) Q <= RstVal;                     \
+    else       Q <= D;                          \
+end
+
 `endif // MACROS_VH

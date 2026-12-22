@@ -13,6 +13,9 @@
 #                          `package <name>;` is compiled first, in every mode
 #                          (also with -only), so modules can import it
 #   build/<dut>/         - generated outputs (logs, xsim.dir, ...)
+#   `SIM                 - defined for simulation (xvlog) only, never for
+#                          synthesis (lint/RTL/imp): wrap sim-only code such as
+#                          $fatal / $display / assertions in `ifdef SIM ... `endif
 #
 # Usage:
 #   build.tcl -dut <dut> -hw              compile only
@@ -48,6 +51,12 @@
 #            Reports go to build/<dut>/imp_utilization.rpt / imp_timing.rpt.
 #   build.tcl -dut <dut> -hw -imp                compile + implement + GUI
 #   build.tcl -dut <dut> -hw -lint -imp          compile + lint + implement
+#   -define <NAME[=VAL]>   Verilog define (like `define NAME VAL) for every
+#            file, in simulation (xvlog -d) and in synthesis (lint / RTL view /
+#            -imp, synth_design -verilog_define). Repeat the flag for more
+#            names, or give several in one value: "DEBUG TRACE_LEVEL=2".
+#            SIM is always defined for simulation only; no need to pass it.
+#   build.tcl -dut <dut> -hw -sim -define DEBUG  simulate with `DEBUG defined
 # ---------------------------------------------------------------------------
 
 # Wrap text in ANSI red so errors stand out in the terminal.
@@ -56,7 +65,7 @@ proc red {msg} {
 }
 
 proc usage {} {
-    puts "Usage: build.tcl -dut <dut_name> -hw \[-sim\] \[-gui\] \[-no_tb\] \[-lint\] \[-only\] \[-imp\] \[-part <part>\]"
+    puts "Usage: build.tcl -dut <dut_name> -hw \[-sim\] \[-gui\] \[-no_tb\] \[-lint\] \[-only\] \[-imp\] \[-part <part>\] \[-define <NAME\[=VAL\]>\]..."
     exit 1
 }
 
@@ -75,12 +84,14 @@ set do_lint 0
 set only    0
 set do_imp  0
 set part    "xc7a35tcpg236-1"
+set defines {}
 
 for {set i 0} {$i < [llength $argv]} {incr i} {
     set arg [lindex $argv $i]
     switch -- $arg {
         -dut   { incr i; set dut  [lindex $argv $i] }
         -part  { incr i; set part [lindex $argv $i] }
+        -define { incr i; lappend defines {*}[regexp -all -inline {[^\s,]+} [lindex $argv $i]] }
         -hw    { set do_hw  1 }
         -sim   { set do_sim 1 }
         -gui   { set do_gui 1 }
@@ -94,6 +105,9 @@ for {set i 0} {$i < [llength $argv]} {incr i} {
 }
 
 if {$dut eq ""} { puts stderr [red "Missing -dut"]; usage }
+# -define names for synth_design (lint / RTL view / -imp); SIM is not among them
+set synth_defs [expr {[llength $defines] ? " -verilog_define {$defines}" : ""}]
+if {[llength $defines]} { puts "Defines: [join $defines {, }] (+ SIM in simulation)" }
 if {!$do_hw}    { puts stderr [red "Missing -hw"];  usage }
 if {$do_gui && !$do_sim && !$do_imp} { die "-gui requires -sim (or -imp)" }
 # Implementation works on the design only and always opens the Vivado GUI:
@@ -186,12 +200,12 @@ proc yellow {msg} {
 # WARNING/CRITICAL WARNING/ERROR lines and return them. Never fails the build:
 # a non-synthesizable design just shows up as lint errors.
 proc run_lint {} {
-    global vivado_bin tcl_platform design_files dut part inc_dir
+    global vivado_bin tcl_platform design_files dut part inc_dir synth_defs
     set fh [open lint.tcl w]
     foreach f $design_files {
         puts $fh "read_verilog -sv {[file normalize $f]}"
     }
-    puts $fh "synth_design -lint -top $dut -part $part -include_dirs {$inc_dir}"
+    puts $fh "synth_design -lint -top $dut -part $part -include_dirs {$inc_dir}$synth_defs"
     close $fh
     file delete -force lint.log
     if {$tcl_platform(platform) eq "windows"} {
@@ -291,7 +305,14 @@ foreach f $design_files {
 set design_files [concat $pkg_files $other_files]
 set files $design_files
 if {!$no_tb && [file exists $tb]} { lappend files $tb }
-run_tool xvlog -sv -i $inc_dir {*}$files -log xvlog.log
+# SIM is defined only here (simulation compile). synth_design (lint / RTL view /
+# -imp) does not define it, so `ifdef SIM code is left out of synthesis.
+# The defines go through an options file (-f): on Windows xvlog.bat would split
+# NAME=VAL at the '=' if it were given on the command line.
+set fh [open xvlog_defines.f w]
+foreach d [concat SIM $defines] { puts $fh "-d $d" }
+close $fh
+run_tool xvlog -sv -f xvlog_defines.f -i $inc_dir {*}$files -log xvlog.log
 
 # ---- 1b. lint (-lint only; design only, <dut> as top) ----------------------
 # xvlog/xelab don't report undriven/unused nets; the Vivado RTL linter does.
@@ -306,7 +327,7 @@ if {$do_imp} {
     foreach f $design_files {
         puts $fh "read_verilog -sv {[file normalize $f]}"
     }
-    puts $fh "synth_design -top $dut -part $part -include_dirs {$inc_dir}"
+    puts $fh "synth_design -top $dut -part $part -include_dirs {$inc_dir}$synth_defs"
     puts $fh "opt_design"
     puts $fh "place_design"
     puts $fh "route_design"
@@ -341,7 +362,7 @@ if {$no_tb} {
     foreach f $design_files {
         puts $fh "read_verilog -sv {[file normalize $f]}"
     }
-    puts $fh "synth_design -rtl -top $dut -part $part -include_dirs {$inc_dir}"
+    puts $fh "synth_design -rtl -top $dut -part $part -include_dirs {$inc_dir}$synth_defs"
     puts $fh "catch {show_schematic \[concat \[get_cells\] \[get_ports\] \[get_nets\]\]}"
     close $fh
     run_tool vivado -mode gui -source rtl_elab.tcl \
